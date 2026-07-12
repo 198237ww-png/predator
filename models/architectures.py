@@ -3,7 +3,7 @@ import torch.nn.functional as F
 import numpy as np
 from models.gcn import GCN
 from lib.utils import square_distance
-from FeatureDecoupling import FeatureDecoupling
+
 
 class KPFCNN(nn.Module):
 
@@ -31,7 +31,6 @@ class KPFCNN(nn.Module):
         self.encoder_blocks = nn.ModuleList()
         self.encoder_skip_dims = []
         self.encoder_skips = []
-        self.decoupling = FeatureDecoupling()
 
         # Loop over consecutive blocks
         for block_i, block in enumerate(config.architecture):
@@ -79,21 +78,7 @@ class KPFCNN(nn.Module):
         num_head = config.num_head
         self.gnn = GCN(num_head, gnn_feats_dim, k, config.nets)
         self.proj_gnn = nn.Conv1d(gnn_feats_dim, gnn_feats_dim, kernel_size=1, bias=True)
-        self.proj_score = nn.Sequential(
-            nn.Conv1d(
-                gnn_feats_dim * 2,
-                gnn_feats_dim,
-                kernel_size=1,
-                bias=True
-            ),
-            nn.ReLU(inplace=True),
-            nn.Conv1d(
-                gnn_feats_dim,
-                1,
-                kernel_size=1,
-                bias=True
-            )
-        )
+        self.proj_score = nn.Conv1d(gnn_feats_dim, 1, kernel_size=1, bias=True)
 
         #####################
         # List Decoder blocks
@@ -168,74 +153,18 @@ class KPFCNN(nn.Module):
         # 2. project the bottleneck features
         feats_c = x.transpose(0, 1).unsqueeze(0)  # [1, C, N]
         feats_c = self.bottle(feats_c)  # [1, C, N]
-        unconditioned_feats = feats_c.squeeze(0).transpose(0, 1)
-
-        # ================= Feature Decoupling =================
-        # split source / target BEFORE decoupling
-        src_feats_c = feats_c[:, :, :len_src_c]  # [1, C, Ns]
-        tgt_feats_c = feats_c[:, :, len_src_c:]  # [1, C, Nt]
-
-        src_dec, src_proj, src_res = self.decoupling(src_feats_c)
-        tgt_dec, tgt_proj, tgt_res = self.decoupling(tgt_feats_c)
-
-        # matching branch
-        src_match = src_res + 0.2 * src_proj
-        tgt_match = tgt_res + 0.2 * tgt_proj
-
-        feats_match = torch.cat(
-            [src_match, tgt_match],
-            dim=-1
-        )
-
-        # confidence branch
-        feats_proj = torch.cat(
-            [src_proj, tgt_proj],
-            dim=-1
-        )
-
-        feats_res = torch.cat(
-            [src_res, tgt_res],
-            dim=-1
-        )
-
-        # decoder branch
-        feats_dec = torch.cat(
-            [src_dec, tgt_dec],
-            dim=-1
-        )
-        # ======================================================
+        unconditioned_feats = feats_c.transpose(1, 2).squeeze(0)
 
         #################################
-        src_feats_match = feats_match[:, :, :len_src_c]
-        tgt_feats_match = feats_match[:, :, len_src_c:]
+        # 3. apply GNN to communicate the features and get overlap score
+        src_feats_c, tgt_feats_c = feats_c[:, :, :len_src_c], feats_c[:, :, len_src_c:]
+        src_feats_c, tgt_feats_c = self.gnn(src_pcd_c.unsqueeze(0).transpose(1, 2),
+                                            tgt_pcd_c.unsqueeze(0).transpose(1, 2), src_feats_c, tgt_feats_c)
+        feats_c = torch.cat([src_feats_c, tgt_feats_c], dim=-1)
 
-        src_feats_match, tgt_feats_match = self.gnn(
-            src_pcd_c.unsqueeze(0).transpose(1, 2),
-            tgt_pcd_c.unsqueeze(0).transpose(1, 2),
-            src_feats_match,
-            tgt_feats_match
-        )
-        feats_gnn = torch.cat(
-            [src_feats_match, tgt_feats_match],
-            dim=-1
-        )
-        decoder_feat = (
-                0.5 * feats_dec +
-                0.5 * feats_gnn
-        )
+        feats_c = self.proj_gnn(feats_c)
+        scores_c = self.proj_score(feats_c)
 
-        unconditioned_feats = (
-            decoder_feat.squeeze(0)
-            .transpose(0, 1)
-        )
-
-        feats_c = self.proj_gnn(feats_gnn)
-        conf_feat = torch.cat([
-            F.normalize(feats_proj, p=2, dim=1),
-            F.normalize(feats_res, p=2, dim=1)
-        ], dim=1)
-
-        scores_c = self.proj_score(conf_feat)
         feats_gnn_norm = F.normalize(feats_c, p=2, dim=1).squeeze(0).transpose(0, 1)  # [N, C]
         feats_gnn_raw = feats_c.squeeze(0).transpose(0, 1)
         scores_c_raw = scores_c.squeeze(0).transpose(0, 1)  # [N, 1]

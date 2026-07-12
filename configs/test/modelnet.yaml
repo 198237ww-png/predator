@@ -5,7 +5,7 @@ misc:
   verbose: True
   verbose_freq: 1000
   snapshot_freq: 1
-  pretrain: 'snapshot/modelnet/checkpoints/model_best_recall.pth'
+  pretrain: 'results weigtht/geo gnn/model_best_recall.pth'
 
 
 

@@ -5,7 +5,7 @@ misc:
   verbose: True
   verbose_freq: 1000
   snapshot_freq: 1
-  pretrain: 'snapshot/modelnet/checkpoints/model_best_loss.pth'
+  pretrain: ''
 
 
 model:
@@ -50,7 +50,7 @@ loss:
 
 optimiser:
   optimizer: SGD
-  max_epoch: 200
+  max_epoch: 220
   lr: 0.01
   weight_decay: 0.000001
   momentum: 0.98
